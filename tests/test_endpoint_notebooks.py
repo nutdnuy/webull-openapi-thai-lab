@@ -210,6 +210,35 @@ def test_endpoint_notebooks_execute_top_to_bottom_offline(tmp_path, monkeypatch)
         assert list(output_dir.glob("*.json")), notebook_path.name
 
 
+def test_option_notebook_keeps_tick_symbol_separate_from_symbol_list(tmp_path, monkeypatch):
+    notebook = load_notebook(NOTEBOOK_DIR / "06_option_market_data.ipynb")
+    config_source = next(
+        cell_source(cell)
+        for cell in notebook["cells"]
+        if cell["cell_type"] == "code"
+        and 'OPTION_SYMBOL = env_value("WEBULL_OPTION_SYMBOL"' in cell_source(cell)
+    )
+
+    monkeypatch.setenv("WEBULL_TUTORIAL_LIVE", "0")
+    monkeypatch.setenv("WEBULL_TUTORIAL_OUTPUT_DIR", str(tmp_path / "endpoint-output"))
+    monkeypatch.setenv("WEBULL_APP_KEY", "")
+    monkeypatch.setenv("WEBULL_APP_SECRET", "")
+    monkeypatch.setenv("WEBULL_OPTION_SYMBOL", "TSLA260522C00300000")
+    monkeypatch.setenv(
+        "WEBULL_OPTION_SYMBOLS",
+        "AAPL260522C00300000,MSFT260522C00300000",
+    )
+
+    namespace: dict[str, object] = {}
+    exec(compile(config_source, "option-config-cell", "exec"), namespace)
+
+    assert namespace["OPTION_SYMBOL"] == "TSLA260522C00300000"
+    assert namespace["OPTION_SYMBOLS"] == [
+        "AAPL260522C00300000",
+        "MSFT260522C00300000",
+    ]
+
+
 def test_endpoint_notebook_index_links_exist():
     readme = (NOTEBOOK_DIR / "README.md").read_text(encoding="utf-8")
 

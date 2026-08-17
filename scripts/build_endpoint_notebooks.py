@@ -598,12 +598,48 @@ def build_option_market_data_notebook() -> dict:
             - แปลง response เป็นตารางสำหรับตรวจ tick, Greeks, implied volatility และ bars
             - แยกปัญหา credential, entitlement, symbol ที่หมดอายุ และ rate limit ออกจากกัน
 
-            ## Outline
+            ## วิธีเรียนแบบ Step by Step
 
-            1. ตั้งค่า offline/live mode และเลือก option contract
-            2. อ่าน endpoint map และ sample response ที่ run ได้โดยไม่ใช้ credential
-            3. ใช้ official SDK ให้จัดการ token และ signature
-            4. export JSON/CSV ที่ sanitize แล้ว และฝึกคำนวณ bid-ask spread
+            0. ติดตั้ง environment และเปิด notebook โดยคง offline mode ไว้ก่อน
+            1. ตั้งค่า UAT/live mode และเลือก option contract ที่จะใช้
+            2. แยกความต่างของ `OPTION_SYMBOL` กับ `OPTION_SYMBOLS`
+            3. เปรียบเทียบ Tick, Snapshot และ Historical Bars จาก endpoint map
+            4. ดู sample response ที่รันได้โดยไม่มี credential
+            5. ให้ official SDK จัดการ token และ signature
+            6. ดึงและแปลง Snapshot ทีละขั้น
+            7. ดึงและแปลง Tick ทีละขั้น
+            8. ดึงและแปลง Historical Bars ทีละขั้น
+            9. ตรวจไฟล์ JSON/CSV ที่ export แล้ว
+            10. ทำ exercise คำนวณ bid-ask spread อย่างมี guard
+            11. แก้ปัญหา entitlement, symbol และ rate limit ก่อนใช้ live ต่อ
+
+            ## Step 0 — เตรียมเครื่องและเปิด notebook
+
+            ทำครั้งเดียวใน terminal ของ repo:
+
+            ```bash
+            python -m venv .venv
+            source .venv/bin/activate
+            python -m pip install -e ".[dev]"
+            jupyter lab
+            ```
+
+            เปิด notebook นี้แล้วเลือก **Run All** ใน offline mode ก่อน. เมื่อทุก step
+            ทำงานแล้วจึงค่อยตั้ง `WEBULL_TUTORIAL_LIVE=1` และใช้ option contract ที่ยัง
+            active พร้อม market-data entitlement ของตนเอง.
+
+            เมื่อต้องการเปิด live mode ให้เก็บ App Key/App Secret ใน `.env.webull-th` หรือ
+            `.env` ที่ไม่ commit แล้วเปิด Jupyter จาก terminal เดิม เช่น:
+
+            ```bash
+            export WEBULL_TUTORIAL_LIVE=1
+            export WEBULL_OPTION_SYMBOL="YOUR_ACTIVE_OPTION_SYMBOL"
+            jupyter lab
+            ```
+
+            ถ้าจะดึง Snapshot/Bars หลายตัว ให้เพิ่ม `WEBULL_OPTION_SYMBOLS` เป็นรายการ
+            comma-separated (ไม่เกิน 20 ตัว). `WEBULL_TUTORIAL_LIVE` เป็น environment
+            variable ที่ต้องตั้งใน terminal ไม่ใช่ secret ที่ใส่ใน output ของ notebook.
 
             ## Official sources
 
@@ -632,7 +668,7 @@ def build_option_market_data_notebook() -> dict:
         ),
         markdown_cell(
             """
-            ## 1. Configuration and safety defaults
+            ## Step 1 — ตั้งค่าและตรวจความปลอดภัย
 
             ค่า default คือ offline mode (`WEBULL_TUTORIAL_LIVE=0`) จึง run ได้โดย
             ไม่มี credential. Live mode ต้องเปิดอย่างตั้งใจผ่าน environment variable.
@@ -643,6 +679,7 @@ def build_option_market_data_notebook() -> dict:
             - ตั้ง option symbol, symbols list, timeframe และ output directory ที่เป็นของ notebook นี้
             - จำกัด snapshot/bars ไว้ไม่เกิน 20 symbols ตาม API reference
             - ใช้ UAT endpoint เป็นค่าเริ่มต้น และเปิดทางให้ override หลังตรวจเอกสารล่าสุด
+            - แสดงเฉพาะค่าที่ redact แล้ว เพื่อให้ตรวจ configuration ได้โดยไม่เผย secret
             """
         ),
         code_cell(
@@ -741,21 +778,22 @@ def build_option_market_data_notebook() -> dict:
                     str(Path.home() / ".config" / "webull-openapi" / "th"),
                 )
             ).expanduser()
+            OPTION_SYMBOL = env_value("WEBULL_OPTION_SYMBOL", file_values).upper()
+            option_symbols_text = env_value("WEBULL_OPTION_SYMBOLS", file_values)
             OPTION_SYMBOLS = [
                 symbol.strip().upper()
-                for symbol in env_value(
-                    "WEBULL_OPTION_SYMBOLS",
-                    file_values,
-                    env_value("WEBULL_OPTION_SYMBOL", file_values, "AAPL260522C00300000"),
-                ).split(",")
+                for symbol in option_symbols_text.split(",")
                 if symbol.strip()
             ]
+            if not OPTION_SYMBOL and OPTION_SYMBOLS:
+                OPTION_SYMBOL = OPTION_SYMBOLS[0]
+            if not OPTION_SYMBOL:
+                OPTION_SYMBOL = "AAPL260522C00300000"
             if not OPTION_SYMBOLS:
-                raise ValueError("Set WEBULL_OPTION_SYMBOL or WEBULL_OPTION_SYMBOLS")
+                OPTION_SYMBOLS = [OPTION_SYMBOL]
             if len(OPTION_SYMBOLS) > 20:
                 raise ValueError("Option Snapshot and Historical Bars support at most 20 symbols")
 
-            OPTION_SYMBOL = OPTION_SYMBOLS[0]
             CATEGORY = "US_OPTION"
             TIMESPAN = env_value("WEBULL_OPTION_TIMESPAN", file_values, "D").upper()
             TICK_COUNT = env_value("WEBULL_OPTION_TICK_COUNT", file_values, "30")
@@ -776,6 +814,7 @@ def build_option_market_data_notebook() -> dict:
                     "api_endpoint": API_ENDPOINT,
                     "app_key": redact(APP_KEY),
                     "secret_present": bool(APP_SECRET),
+                    "option_symbol": OPTION_SYMBOL,
                     "option_symbols": OPTION_SYMBOLS,
                     "timespan": TIMESPAN,
                     "token_dir": str(TOKEN_DIR),
@@ -786,7 +825,16 @@ def build_option_market_data_notebook() -> dict:
         ),
         markdown_cell(
             """
-            ## 2. Endpoint map
+            ## Step 2 — เลือก input ให้ตรงกับ endpoint
+
+            ใช้ `OPTION_SYMBOL` (contract เดียว) สำหรับ **Tick** และใช้
+            `OPTION_SYMBOLS` (comma-separated ได้สูงสุด 20 contracts) สำหรับ **Snapshot**
+            กับ **Historical Bars**. ถ้าไม่กำหนด `WEBULL_OPTION_SYMBOLS` list จะเริ่มจาก
+            symbol เดี่ยวโดยอัตโนมัติ; ถ้ากำหนดทั้งคู่ Tick จะใช้ symbol เดี่ยวตามที่ตั้งไว้.
+            ค่า sample มีไว้ให้ notebook run ได้เท่านั้น; ก่อน live ให้แทนด้วย contract ที่ยัง
+            active ของคุณ.
+
+            ## Step 3 — ดู endpoint map ก่อนเรียกจริง
 
             ทั้งสาม endpoint เป็น read-only. `tick` รับ symbol เดียว; `snapshot` และ
             `bars` รับรายการ comma-separated หรือ list ได้ไม่เกิน 20 contracts.
@@ -829,7 +877,7 @@ def build_option_market_data_notebook() -> dict:
         ),
         markdown_cell(
             """
-            ## 3. Offline samples
+            ## Step 4 — เริ่มจาก offline samples
 
             Sample เหล่านี้แสดง schema ที่สอดคล้องกับ documentation เท่านั้น ไม่ใช่ราคา
             live และไม่ใช่คำแนะนำซื้อขาย. Contract example มีไว้เพื่อสอนรูปแบบ response;
@@ -924,7 +972,7 @@ def build_option_market_data_notebook() -> dict:
         ),
         markdown_cell(
             """
-            ## 4. Official SDK helper
+            ## Step 5 — เตรียม official SDK (เฉพาะ live mode)
 
             SDK เป็นผู้จัดการ signature และ token storage ให้แทนการส่ง signed HTTP
             request ด้วยตัวเอง. เอกสาร option endpoints และ Thai signature guide มีข้อความ
@@ -935,7 +983,7 @@ def build_option_market_data_notebook() -> dict:
 
             - สร้าง `ApiClient` และ `DataClient` เฉพาะเมื่อเปิด live mode
             - ใช้ `Category.US_OPTION` และ `Timespan` ของ SDK แทน string shortcut ที่พิมพ์เอง
-            - เรียก SDK methods สำหรับ tick, snapshot และ historical bars เท่านั้น
+            - เตรียม SDK methods สำหรับ tick, snapshot และ historical bars โดยยังไม่เรียกใน offline mode
             - แปลง non-200 response เป็น error สั้น ๆ โดยไม่แสดง credential
             """
         ),
@@ -965,110 +1013,87 @@ def build_option_market_data_notebook() -> dict:
                 return DataClient(api_client)
 
 
-            def fetch_option_market_data(data_client: object) -> dict[str, object]:
-                from webull.data.common.category import Category
+            def sdk_timespan_name() -> str:
                 from webull.data.common.timespan import Timespan
 
                 try:
-                    timespan = Timespan[TIMESPAN].name
+                    return Timespan[TIMESPAN].name
                 except KeyError as error:
                     supported = ", ".join(
                         ["M1", "M5", "M15", "M30", "M60", "M120", "M240", "D", "W", "M", "Y"]
                     )
                     raise ValueError(f"WEBULL_OPTION_TIMESPAN must be one of: {supported}") from error
 
-                option_market_data = data_client.option_market_data
-                return {
-                    "option_tick": response_json_or_raise(
-                        option_market_data.get_option_tick(
-                            OPTION_SYMBOL,
-                            Category.US_OPTION.name,
-                            count=TICK_COUNT,
-                        )
-                    ),
-                    "option_snapshot": response_json_or_raise(
-                        option_market_data.get_option_snapshot(
-                            OPTION_SYMBOLS,
-                            Category.US_OPTION.name,
-                        )
-                    ),
-                    "option_historical_bars": response_json_or_raise(
-                        option_market_data.get_option_history_bars(
-                            OPTION_SYMBOLS,
-                            Category.US_OPTION.name,
-                            timespan,
-                            count=BAR_COUNT,
-                            real_time_required=REAL_TIME_REQUIRED,
-                        )
-                    ),
-                }
-            '''
-        ),
-        markdown_cell(
-            """
-            ## 5. Fetch, redact, and save
+            def fetch_live_snapshot(data_client: object) -> object:
+                from webull.data.common.category import Category
 
-            Offline mode ใช้ sample ด้านบน. Live mode จะเรียก SDK เพียงหนึ่งครั้งต่อ
-            endpoint; อย่า rerun bars cell ถี่กว่า 1 ครั้งต่อวินาทีต่อ App Key.
-
-            ### โค้ดช่องถัดไปทำอะไร
-
-            - เลือก sample หรือ official SDK ตาม `WEBULL_TUTORIAL_LIVE`
-            - redact token/account identifiers หาก response มีข้อมูลดังกล่าว
-            - บันทึก response แต่ละแบบเป็น JSON ใน `OUTPUT_DIR`
-            - แสดงเฉพาะชื่อ endpoint และ path ของ output เพื่อไม่ให้ credential หลุดใน notebook
-            """
-        ),
-        code_cell(
-            r'''
-            raw_results = (
-                fetch_option_market_data(build_option_data_client())
-                if LIVE_MODE
-                else SAMPLE_RESPONSES
-            )
-            results = {
-                name: redact_nested(payload)
-                for name, payload in raw_results.items()
-            }
-            saved_paths = {
-                name: str(save_json(name, payload))
-                for name, payload in results.items()
-            }
-            print({"endpoints": list(results), "saved_paths": saved_paths})
-            '''
-        ),
-        markdown_cell(
-            """
-            ## 6. Inspect and export
-
-            เปลี่ยน response เป็นตารางเล็ก ๆ เพื่อแยก tick, quote/Greeks และ bars.
-            `change_ratio` และ `imp_vol` เป็น decimal จึงต้องคูณ 100 ก่อนแสดงเป็นเปอร์เซ็นต์.
-
-            ### โค้ดช่องถัดไปทำอะไร
-
-            - แปลง timestamp ของ tick/snapshot เป็น UTC และ numeric fields เป็นตัวเลข
-            - แตก nested historical-bars response เป็นตาราง OHLCV
-            - export ตารางที่อ่านง่ายเป็น CSV ภายใน output directory ที่ gitignore แล้ว
-            - สรุป strike, bid/ask, implied volatility และ open interest โดยไม่ตีความเป็นคำแนะนำ
-            """
-        ),
-        code_cell(
-            r'''
-            tick_payload = results["option_tick"]
-            tick_rows = tick_payload.get("result", []) if isinstance(tick_payload, dict) else []
-            ticks = pd.DataFrame(tick_rows)
-            if not ticks.empty:
-                ticks["time"] = pd.to_datetime(
-                    pd.to_numeric(ticks["time"], errors="coerce"),
-                    unit="ms",
-                    utc=True,
-                    errors="coerce",
+                return response_json_or_raise(
+                    data_client.option_market_data.get_option_snapshot(
+                        OPTION_SYMBOLS,
+                        Category.US_OPTION.name,
+                    )
                 )
-                for column in ["price", "volume"]:
-                    ticks[column] = pd.to_numeric(ticks[column], errors="coerce")
-                ticks.to_csv(OUTPUT_DIR / "option-tick.csv", index=False)
 
-            snapshots = pd.DataFrame(results["option_snapshot"])
+
+            def fetch_live_tick(data_client: object) -> object:
+                from webull.data.common.category import Category
+
+                return response_json_or_raise(
+                    data_client.option_market_data.get_option_tick(
+                        OPTION_SYMBOL,
+                        Category.US_OPTION.name,
+                        count=TICK_COUNT,
+                    )
+                )
+
+
+            def fetch_live_bars(data_client: object) -> object:
+                from webull.data.common.category import Category
+
+                return response_json_or_raise(
+                    data_client.option_market_data.get_option_history_bars(
+                        OPTION_SYMBOLS,
+                        Category.US_OPTION.name,
+                        sdk_timespan_name(),
+                        count=BAR_COUNT,
+                        real_time_required=REAL_TIME_REQUIRED,
+                    )
+                )
+
+
+            data_client = build_option_data_client() if LIVE_MODE else None
+            print(
+                "Live SDK is ready." if LIVE_MODE else "Offline mode: the next steps use sample responses."
+            )
+            '''
+        ),
+        markdown_cell(
+            """
+            ## Step 6 — ดึงและอ่าน Option Snapshot
+
+            เริ่มด้วย Snapshot เพราะเห็น quote, Greeks, implied volatility และ open interest
+            ของ contract ได้ในภาพเดียว. Offline mode อ่าน sample; live mode เรียก
+            `get_option_snapshot` เพียงครั้งเดียวและบันทึก JSON ที่ redact แล้ว.
+
+            ### โค้ดช่องถัดไปทำอะไร
+
+            - เลือก sample หรือเรียก `get_option_snapshot` ตาม `WEBULL_TUTORIAL_LIVE`
+            - เก็บ JSON ที่ sanitize แล้ว ก่อนแปลงค่าตัวเลขและเวลาเป็นตาราง
+            - แปลง `change_ratio` และ `imp_vol` จาก decimal เป็นเปอร์เซ็นต์
+            - export `option-snapshot.csv` เพื่อใช้ตรวจข้อมูลภายหลังโดยไม่เป็นคำแนะนำลงทุน
+            """
+        ),
+        code_cell(
+            r'''
+            snapshot_raw = (
+                fetch_live_snapshot(data_client)
+                if LIVE_MODE
+                else SAMPLE_RESPONSES["option_snapshot"]
+            )
+            snapshot_payload = redact_nested(snapshot_raw)
+            snapshot_json_path = save_json("option_snapshot", snapshot_payload)
+
+            snapshots = pd.DataFrame(snapshot_payload)
             snapshot_numeric_columns = [
                 "price",
                 "bid",
@@ -1099,7 +1124,96 @@ def build_option_market_data_notebook() -> dict:
                 snapshots["imp_vol_pct"] = snapshots["imp_vol"] * 100
                 snapshots.to_csv(OUTPUT_DIR / "option-snapshot.csv", index=False)
 
-            bars_payload = results["option_historical_bars"]
+            snapshot_columns = [
+                "symbol",
+                "strike_price",
+                "price",
+                "bid",
+                "ask",
+                "change_pct",
+                "imp_vol_pct",
+                "delta",
+                "gamma",
+                "theta",
+                "vega",
+                "open_interest",
+            ]
+            snapshot_summary = snapshots[
+                [column for column in snapshot_columns if column in snapshots]
+            ].copy()
+            print({"rows": len(snapshots), "json": str(snapshot_json_path)})
+            display(snapshot_summary)
+            '''
+        ),
+        markdown_cell(
+            """
+            ## Step 7 — ดึงและอ่าน Option Tick
+
+            Tick รับ `OPTION_SYMBOL` เพียง contract เดียวและคืนรายการธุรกรรมล่าสุด. ให้ดู
+            `time`, `price`, `volume` และ `side` เป็นข้อมูลตลาดตามช่วงเวลาที่เรียก—not a
+            recommendation to trade.
+
+            ### โค้ดช่องถัดไปทำอะไร
+
+            - เลือก sample หรือเรียก `get_option_tick` สำหรับ contract เดียว
+            - redact และบันทึก JSON ก่อนแปลง epoch milliseconds เป็นเวลา UTC
+            - แปลงราคาและปริมาณเป็นตัวเลข เพื่อให้ตรวจรายการล่าสุดได้ง่ายขึ้น
+            - export `option-tick.csv` และแสดงเพียงแถวแรก ๆ ของตาราง
+            """
+        ),
+        code_cell(
+            r'''
+            tick_raw = (
+                fetch_live_tick(data_client)
+                if LIVE_MODE
+                else SAMPLE_RESPONSES["option_tick"]
+            )
+            tick_payload = redact_nested(tick_raw)
+            tick_json_path = save_json("option_tick", tick_payload)
+
+            tick_rows = tick_payload.get("result", []) if isinstance(tick_payload, dict) else []
+            ticks = pd.DataFrame(tick_rows)
+            if not ticks.empty:
+                ticks["time"] = pd.to_datetime(
+                    pd.to_numeric(ticks["time"], errors="coerce"),
+                    unit="ms",
+                    utc=True,
+                    errors="coerce",
+                )
+                for column in ["price", "volume"]:
+                    ticks[column] = pd.to_numeric(ticks[column], errors="coerce")
+                ticks.to_csv(OUTPUT_DIR / "option-tick.csv", index=False)
+
+            print({"rows": len(ticks), "json": str(tick_json_path)})
+            display(ticks.head())
+            '''
+        ),
+        markdown_cell(
+            """
+            ## Step 8 — ดึงและอ่าน Option Historical Bars
+
+            Historical Bars คืน response แบบซ้อนกัน: contract แต่ละตัวมีรายการ OHLCV ของตัวเอง.
+            Step นี้จะแตก nested response ให้เป็นตารางเดียว. ใน live mode อย่า rerun cell นี้
+            ถี่กว่า 1 ครั้งต่อวินาทีต่อ App Key.
+
+            ### โค้ดช่องถัดไปทำอะไร
+
+            - เลือก sample หรือเรียก `get_option_history_bars` ด้วย `TIMESPAN` ที่ SDK รองรับ
+            - redact และบันทึก JSON ก่อนแตก response ให้เป็น rows ของ OHLCV
+            - แปลงเวลาเป็น UTC และแปลง open/high/low/close/volume เป็นตัวเลข
+            - sort ตามเวลา แล้ว export `option-bars.csv` สำหรับการตรวจข้อมูลต่อไป
+            """
+        ),
+        code_cell(
+            r'''
+            bars_raw = (
+                fetch_live_bars(data_client)
+                if LIVE_MODE
+                else SAMPLE_RESPONSES["option_historical_bars"]
+            )
+            bars_payload = redact_nested(bars_raw)
+            bars_json_path = save_json("option_historical_bars", bars_payload)
+
             bar_groups = bars_payload.get("result", []) if isinstance(bars_payload, dict) else []
             bar_rows = [
                 {**bar, "symbol": group.get("symbol"), "instrument_id": group.get("instrument_id")}
@@ -1115,37 +1229,40 @@ def build_option_market_data_notebook() -> dict:
                 bars = bars.sort_values("time").reset_index(drop=True)
                 bars.to_csv(OUTPUT_DIR / "option-bars.csv", index=False)
 
-            summary_columns = [
-                "symbol",
-                "strike_price",
-                "price",
-                "bid",
-                "ask",
-                "change_pct",
-                "imp_vol_pct",
-                "delta",
-                "gamma",
-                "theta",
-                "vega",
-                "open_interest",
-            ]
-            summary = snapshots[[column for column in summary_columns if column in snapshots]].copy()
-            print(
-                {
-                    "tick_rows": len(ticks),
-                    "snapshot_rows": len(snapshots),
-                    "bar_rows": len(bars),
-                    "csv_directory": str(OUTPUT_DIR),
-                }
-            )
-            display(summary)
-            display(ticks.head())
-            bars.head()
+            print({"rows": len(bars), "json": str(bars_json_path)})
+            display(bars.head())
             '''
         ),
         markdown_cell(
             """
-            ## Exercise: calculate a bid-ask spread
+            ## Step 9 — ตรวจไฟล์ที่ export แล้ว
+
+            ตอนนี้ควรมี JSON ที่ sanitize แล้วของทั้งสาม endpoint และ CSV ที่อ่านง่ายเมื่อ
+            response มีแถวข้อมูล. ไฟล์ทั้งหมดอยู่ใต้ `outputs/` ซึ่ง repo ตั้งใจไม่ติดตามใน Git.
+
+            ### โค้ดช่องถัดไปทำอะไร
+
+            - รวบรวมชื่อไฟล์ JSON และ CSV ที่แต่ละ step สร้างไว้
+            - แสดง path แบบ relative เพื่อให้เห็นผลลัพธ์โดยไม่เปิดข้อมูล credential
+            - ช่วยเช็กว่า run แบบ offline หรือ live สร้าง artifact ครบตามที่คาดไว้
+            - ไม่เรียก API เพิ่มและไม่แก้ไขข้อมูลตลาดที่ได้มา
+            """
+        ),
+        code_cell(
+            r'''
+            output_files = [
+                path.relative_to(OUTPUT_ROOT).as_posix()
+                for path in sorted(OUTPUT_DIR.iterdir())
+                if path.suffix in {".json", ".csv"}
+            ]
+            output_summary = pd.DataFrame({"saved_file": output_files})
+            print({"output_dir": str(OUTPUT_DIR), "file_count": len(output_files)})
+            display(output_summary)
+            '''
+        ),
+        markdown_cell(
+            """
+            ## Step 10 — Exercise: คำนวณ bid-ask spread
 
             ลองตั้ง `WEBULL_OPTION_SYMBOL` เป็น active contract ของคุณ แล้วเปิด live mode
             จากนั้นตรวจ spread อย่างระมัดระวัง: quote ที่กว้างหรือไม่มี bid/ask อาจสะท้อน
@@ -1167,8 +1284,14 @@ def build_option_market_data_notebook() -> dict:
                     exercise_snapshot["ask"] - exercise_snapshot["bid"]
                 )
                 midpoint = (exercise_snapshot["ask"] + exercise_snapshot["bid"]) / 2
-                exercise_snapshot["bid_ask_spread_pct"] = (
-                    exercise_snapshot["bid_ask_spread"] / midpoint * 100
+                exercise_snapshot["bid_ask_spread_pct"] = pd.Series(
+                    float("nan"), index=exercise_snapshot.index, dtype="float64"
+                )
+                valid_midpoint = midpoint.notna() & midpoint.ne(0)
+                exercise_snapshot.loc[valid_midpoint, "bid_ask_spread_pct"] = (
+                    exercise_snapshot.loc[valid_midpoint, "bid_ask_spread"]
+                    / midpoint.loc[valid_midpoint]
+                    * 100
                 )
 
             # TODO: before comparing contracts, add checks for expiry, quote_time and market session.
@@ -1181,17 +1304,19 @@ def build_option_market_data_notebook() -> dict:
         ),
         markdown_cell(
             """
-            ## Guardrails and common pitfalls
+            ## Step 11 — Troubleshooting, guardrails และขั้นต่อไป
 
-            - Option Market Data ต้องมี OpenAPI market-data entitlement; HTTP 403 อาจหมายถึง
-              subscription/permission ไม่ใช่ App Key ผิดเสมอไป.
-            - tick และ snapshot จำกัด 60 requests/minute; historical bars จำกัด 1 request/second/App Key.
-            - `change_ratio` และ `imp_vol` เป็น decimal, timestamp เป็น UTC, และ numeric values
-              หลายตัวถูกส่งเป็น string—parse ก่อนคำนวณเสมอ.
+            - **HTTP 403:** ตรวจ OpenAPI market-data entitlement ก่อนเปลี่ยน App Key; 403 อาจหมายถึง
+              subscription/permission ไม่ใช่ credential ผิดเสมอไป.
+            - **400, empty result หรือ symbol หาไม่เจอ:** ใช้ contract ที่ยัง active และตรวจว่า Tick
+              ใช้ `WEBULL_OPTION_SYMBOL` ส่วน Snapshot/Bars ใช้ `WEBULL_OPTION_SYMBOLS`.
+            - **ถูก rate limit:** tick และ snapshot จำกัด 60 requests/minute; historical bars จำกัด
+              1 request/second/App Key. รอแล้วค่อย run cell ใหม่แทนการกดซ้ำ.
+            - **ค่าในตารางดูแปลก:** `change_ratio` และ `imp_vol` เป็น decimal, timestamp เป็น UTC,
+              และ numeric values หลายตัวถูกส่งเป็น string—parse ก่อนคำนวณเสมอ.
             - notebook นี้เป็นสื่อการเรียนรู้ด้าน data access; option price, Greeks และ IV
-              ไม่ใช่คำทำนายหรือคำแนะนำลงทุน.
-            - Extension ที่ปลอดภัย: เพิ่ม active-contract discovery แบบ read-only ก่อนเลือก
-              symbol แทนการใช้ sample contract ที่หมดอายุ.
+              ไม่ใช่คำทำนายหรือคำแนะนำลงทุน. Extension ที่ปลอดภัยคือเพิ่ม active-contract discovery
+              แบบ read-only ก่อนเลือก symbol แทน sample contract ที่หมดอายุ.
             """
         ),
     ]
