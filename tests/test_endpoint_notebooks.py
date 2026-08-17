@@ -49,6 +49,19 @@ ENDPOINT_NOTEBOOKS = {
         "/openapi/trade/order/preview",
         "no Place, Replace, or Cancel",
     ),
+    "06_option_market_data.ipynb": (
+        "Option Tick",
+        "Option Snapshot",
+        "Option Historical Bars",
+        "/openapi/market-data/option/tick",
+        "/openapi/market-data/option/snapshot",
+        "/openapi/market-data/option/bars",
+        "US_OPTION",
+        "DataClient",
+        "get_option_tick",
+        "get_option_snapshot",
+        "get_option_history_bars",
+    ),
 }
 
 WEBULL_CREDENTIAL_ENV_VARS = (

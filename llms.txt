@@ -14,6 +14,7 @@ It is educational material, not a production trading system.
 - [Learning path](docs/00-learning-path-th.md): Thai course sequence.
 - [Beginner notebook](notebooks/webull_th_beginner.ipynb): cell-by-cell AAPL close price tutorial for `api.webull.co.th`.
 - [Endpoint notebook index](notebooks/README.md): learning order for endpoint-split notebooks.
+- [Option market data notebook](notebooks/06_option_market_data.ipynb): SDK-first, read-only Option Tick, Snapshot, and Historical Bars tutorial.
 - [Quantopian-style research notebooks](notebooks/quantopian_style/README.md): Webull historical-bar research notebooks inspired by QuantopianDoc topics.
 
 ## Lessons
@@ -23,6 +24,7 @@ It is educational material, not a production trading system.
 - [Market data](docs/03-market-data-th.md)
 - [AAPL close notebook](notebooks/webull_th_beginner.ipynb)
 - [Endpoint notebooks](notebooks/README.md)
+- [Option market data notebook](notebooks/06_option_market_data.ipynb)
 - [Quantopian-style research notebooks](notebooks/quantopian_style/README.md)
 - [Order preview and guardrails](docs/04-order-preview-and-guardrails-th.md)
 - [AI-assisted Webull development](docs/05-ai-assisted-webull-dev-th.md)

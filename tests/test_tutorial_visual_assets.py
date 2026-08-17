@@ -44,6 +44,11 @@ ENDPOINT_NOTEBOOK_IMAGES = {
         "05-access-token.png",
         "06-api-examples.png",
     ),
+    "06_option_market_data.ipynb": (
+        "02-api-overview.png",
+        "04-claim-market-data.png",
+        "06-api-examples.png",
+    ),
 }
 
 

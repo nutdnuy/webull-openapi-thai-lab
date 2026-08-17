@@ -38,6 +38,25 @@ Market data helper ใน `src/webull_lab/market_data.py` รองรับส�
 
 ใน task ปัจจุบัน CLI example เปิดเฉพาะ stock snapshot เพื่อให้ tutorial สั้นและตรวจง่าย แต่โค้ด helper เตรียม historical bars ไว้สำหรับบทถัดไปหรือ extension
 
+## Option market data แบบ read-only
+
+ถ้าต้องการเรียน Option Tick, Option Snapshot และ Option Historical Bars ให้เปิด
+`notebooks/06_option_market_data.ipynb`. Notebook เริ่มจาก offline sample และใช้ official
+Python SDK เมื่อเปิด `WEBULL_TUTORIAL_LIVE=1`; SDK จะจัดการ signature และ token storage
+แทนการประกอบ HTTP signature ใน notebook.
+
+Option API region สำหรับเอกสารไทยคือ `th` แต่ `category` ของ US option ต้องเป็น
+`US_OPTION`. ค่า default ของ notebook คือ UAT host `th-api.uat.webullbroker.com`; production
+SDK mapping คือ `api.webull.co.th`. ก่อนเปิด live mode ให้ตรวจ endpoint/entitlement ล่าสุดจาก
+official docs และเปลี่ยน option symbol ตัวอย่างเป็น contract ที่ active เสมอ.
+
+อ้างอิง:
+
+- https://developer.webull.co.th/apis/docs/reference/trade-api/option-market-data
+- https://developer.webull.co.th/apis/docs/reference/trade-api/option-tick
+- https://developer.webull.co.th/apis/docs/reference/trade-api/option-snapshot
+- https://developer.webull.co.th/apis/docs/reference/trade-api/option-historical-bars
+
 ## Rate limit และ subscription caveat
 
 Webull official docs ระบุข้อจำกัดของ HTTP API และ rate limit. ก่อนเขียน loop ดึงข้อมูลหลาย symbol หรือหลาย timeframe ต้องเช็กข้อกำหนดล่าสุดจาก https://developer.webull.com/apis/docs/ และออกแบบ retry/backoff ให้เหมาะสม

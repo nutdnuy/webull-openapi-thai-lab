@@ -75,6 +75,7 @@ SPEC_VISUAL_KEYS = {
     "03-watchlist-readonly": ("overview", "examples"),
     "04-account-assets-order-query": ("overview", "access_token", "examples"),
     "05-order-preview-guardrails": ("overview", "access_token", "examples"),
+    "06-option-market-data": ("overview", "market_data", "examples"),
 }
 
 
@@ -556,6 +557,666 @@ def build_notebook(spec: NotebookSpec) -> dict:
     }
 
 
+OPTION_MARKET_DATA_FILENAME = "06_option_market_data.ipynb"
+OPTION_MARKET_DATA_SLUG = "06-option-market-data"
+
+
+def build_option_market_data_notebook() -> dict:
+    """Build the SDK-first tutorial for the three read-only option endpoints.
+
+    The option reference pages and the Thai signature guide currently disagree
+    about the signature algorithm.  The official SDK keeps that implementation
+    detail in one place, so this notebook intentionally does not recreate the
+    generic raw-HTTP helper used by the earlier endpoint notebooks.
+    """
+
+    option_visual_markdown = visual_markdown(OPTION_MARKET_DATA_SLUG).replace(
+        "\n", "\n            "
+    )
+    cells = [
+        markdown_cell(
+            f"""
+            # Webull Thailand Endpoint Tutorial: Option Market Data
+
+            Tutorial นี้สอนการอ่านข้อมูล US options แบบ read-only ผ่าน official
+            Webull Python SDK: tick, snapshot และ historical bars. ไม่มี cell ใด
+            ส่ง, แก้ไข หรือยกเลิกคำสั่งซื้อขาย.
+
+            {option_visual_markdown}
+
+            ## Audience and prerequisites
+
+            เหมาะกับผู้ที่เคยเปิด `00_auth_token.ipynb` และเข้าใจการเก็บค่าใน
+            `.env` แล้ว. ควรมี Python environment ของ repo นี้, Webull App Key /
+            App Secret ของตนเอง และ OpenAPI market-data entitlement ก่อนเปิด live
+            mode.
+
+            ## Learning goals
+
+            - เรียก Option Tick, Option Snapshot และ Option Historical Bars อย่างปลอดภัย
+            - เข้าใจความต่างระหว่าง option symbol เดี่ยวกับรายการ symbols สูงสุด 20 ตัว
+            - แปลง response เป็นตารางสำหรับตรวจ tick, Greeks, implied volatility และ bars
+            - แยกปัญหา credential, entitlement, symbol ที่หมดอายุ และ rate limit ออกจากกัน
+
+            ## Outline
+
+            1. ตั้งค่า offline/live mode และเลือก option contract
+            2. อ่าน endpoint map และ sample response ที่ run ได้โดยไม่ใช้ credential
+            3. ใช้ official SDK ให้จัดการ token และ signature
+            4. export JSON/CSV ที่ sanitize แล้ว และฝึกคำนวณ bid-ask spread
+
+            ## Official sources
+
+            - https://developer.webull.co.th/apis/docs/reference/trade-api/option-market-data
+            - https://developer.webull.co.th/apis/docs/reference/trade-api/option-tick
+            - https://developer.webull.co.th/apis/docs/reference/trade-api/option-snapshot
+            - https://developer.webull.co.th/apis/docs/reference/trade-api/option-historical-bars
+            - https://developer.webull.co.th/apis/docs/authentication/signature
+            - https://developer.webull.com/apis/docs/sdk/
+            - https://github.com/webull-inc/webull-openapi-python-sdk
+
+            ## Endpoints covered
+
+            - `GET /openapi/market-data/option/tick` — tick ของ option contract เดียว
+            - `GET /openapi/market-data/option/snapshot` — snapshot ของ option สูงสุด 20 contracts
+            - `GET /openapi/market-data/option/bars` — historical bars ของ option สูงสุด 20 contracts
+
+            ## Important safety note
+
+            Option contract ตัวอย่างจากเอกสารอาจหมดอายุแล้วเมื่อคุณเปิด notebook.
+            ก่อนใช้ live mode ต้องตั้ง `WEBULL_OPTION_SYMBOL` หรือ
+            `WEBULL_OPTION_SYMBOLS` เป็น contract ที่ active และมีสิทธิ์เข้าถึงจริง.
+            `api.webull.co.th` คือ production host ของ Webull Thailand; tutorial นี้ใช้
+            UAT host เป็นค่าเริ่มต้นและไม่ hard-code production request.
+            """
+        ),
+        markdown_cell(
+            """
+            ## 1. Configuration and safety defaults
+
+            ค่า default คือ offline mode (`WEBULL_TUTORIAL_LIVE=0`) จึง run ได้โดย
+            ไม่มี credential. Live mode ต้องเปิดอย่างตั้งใจผ่าน environment variable.
+
+            ### โค้ดช่องถัดไปทำอะไร
+
+            - อ่าน App Key และ App Secret จาก `.env.webull-th` หรือ `.env` โดยไม่พิมพ์ค่าออกมา
+            - ตั้ง option symbol, symbols list, timeframe และ output directory ที่เป็นของ notebook นี้
+            - จำกัด snapshot/bars ไว้ไม่เกิน 20 symbols ตาม API reference
+            - ใช้ UAT endpoint เป็นค่าเริ่มต้น และเปิดทางให้ override หลังตรวจเอกสารล่าสุด
+            """
+        ),
+        code_cell(
+            r'''
+            from __future__ import annotations
+
+            import json
+            import os
+            from pathlib import Path
+
+            import pandas as pd
+
+            try:
+                NOTEBOOK_DISPLAY = display
+            except NameError:
+                def display(value: object) -> None:
+                    print(value)
+            else:
+                display = NOTEBOOK_DISPLAY
+
+            NOTEBOOK_SLUG = "06-option-market-data"
+            LIVE_MODE = os.getenv("WEBULL_TUTORIAL_LIVE", "0") == "1"
+            OUTPUT_ROOT = Path(
+                os.getenv("WEBULL_TUTORIAL_OUTPUT_DIR", "outputs/webull-th-endpoints")
+            )
+            OUTPUT_DIR = OUTPUT_ROOT / NOTEBOOK_SLUG
+            OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+
+
+            def read_env_file(path: str | Path) -> dict[str, str]:
+                env_path = Path(path)
+                if not env_path.exists():
+                    return {}
+                values: dict[str, str] = {}
+                for line in env_path.read_text(encoding="utf-8").splitlines():
+                    stripped = line.strip()
+                    if not stripped or stripped.startswith("#") or "=" not in stripped:
+                        continue
+                    key, value = stripped.split("=", 1)
+                    values[key.strip()] = value.strip().strip('"').strip("'")
+                return values
+
+
+            def env_value(key: str, file_values: dict[str, str], default: str = "") -> str:
+                return os.getenv(key, file_values.get(key, default)).strip()
+
+
+            def redact(value: object, keep: int = 4) -> str:
+                text = str(value or "")
+                if not text:
+                    return "<missing>"
+                if len(text) <= keep * 2:
+                    return "*" * len(text)
+                return f"{text[:keep]}...{text[-keep:]}"
+
+
+            def redact_nested(value: object) -> object:
+                sensitive = {"account_id", "accountId", "account_number", "accountNumber", "token"}
+                if isinstance(value, dict):
+                    return {
+                        key: redact(item, keep=3) if key in sensitive else redact_nested(item)
+                        for key, item in value.items()
+                    }
+                if isinstance(value, list):
+                    return [redact_nested(item) for item in value]
+                return value
+
+
+            def save_json(name: str, payload: object) -> Path:
+                path = OUTPUT_DIR / f"{name}.json"
+                path.write_text(
+                    json.dumps(payload, indent=2, ensure_ascii=False) + "\n",
+                    encoding="utf-8",
+                )
+                return path
+
+
+            env_file = Path(".env.webull-th") if Path(".env.webull-th").exists() else Path(".env")
+            file_values = read_env_file(env_file)
+
+            APP_KEY = env_value("WEBULL_APP_KEY", file_values)
+            APP_SECRET = env_value("WEBULL_APP_SECRET", file_values)
+            ENVIRONMENT = env_value("WEBULL_ENV", file_values, "uat").lower()
+            if ENVIRONMENT not in {"uat", "prod"}:
+                raise ValueError("WEBULL_ENV must be 'uat' or 'prod'")
+            REGION = env_value("WEBULL_OPTION_REGION", file_values, "th").lower()
+            API_ENDPOINT = env_value(
+                "WEBULL_OPTION_API_ENDPOINT",
+                file_values,
+                "th-api.uat.webullbroker.com" if ENVIRONMENT == "uat" else "",
+            )
+            TOKEN_DIR = Path(
+                env_value(
+                    "WEBULL_OPTION_TOKEN_DIR",
+                    file_values,
+                    str(Path.home() / ".config" / "webull-openapi" / "th"),
+                )
+            ).expanduser()
+            OPTION_SYMBOLS = [
+                symbol.strip().upper()
+                for symbol in env_value(
+                    "WEBULL_OPTION_SYMBOLS",
+                    file_values,
+                    env_value("WEBULL_OPTION_SYMBOL", file_values, "AAPL260522C00300000"),
+                ).split(",")
+                if symbol.strip()
+            ]
+            if not OPTION_SYMBOLS:
+                raise ValueError("Set WEBULL_OPTION_SYMBOL or WEBULL_OPTION_SYMBOLS")
+            if len(OPTION_SYMBOLS) > 20:
+                raise ValueError("Option Snapshot and Historical Bars support at most 20 symbols")
+
+            OPTION_SYMBOL = OPTION_SYMBOLS[0]
+            CATEGORY = "US_OPTION"
+            TIMESPAN = env_value("WEBULL_OPTION_TIMESPAN", file_values, "D").upper()
+            TICK_COUNT = env_value("WEBULL_OPTION_TICK_COUNT", file_values, "30")
+            BAR_COUNT = env_value("WEBULL_OPTION_BAR_COUNT", file_values, "30")
+            REAL_TIME_REQUIRED = (
+                env_value("WEBULL_OPTION_REAL_TIME_REQUIRED", file_values, "false").lower()
+                == "true"
+            )
+
+            if LIVE_MODE and (not APP_KEY or not APP_SECRET):
+                raise RuntimeError("Live mode requires WEBULL_APP_KEY and WEBULL_APP_SECRET")
+
+            print(
+                {
+                    "live_mode": LIVE_MODE,
+                    "environment": ENVIRONMENT,
+                    "region": REGION,
+                    "api_endpoint": API_ENDPOINT,
+                    "app_key": redact(APP_KEY),
+                    "secret_present": bool(APP_SECRET),
+                    "option_symbols": OPTION_SYMBOLS,
+                    "timespan": TIMESPAN,
+                    "token_dir": str(TOKEN_DIR),
+                    "output_dir": str(OUTPUT_DIR),
+                }
+            )
+            '''
+        ),
+        markdown_cell(
+            """
+            ## 2. Endpoint map
+
+            ทั้งสาม endpoint เป็น read-only. `tick` รับ symbol เดียว; `snapshot` และ
+            `bars` รับรายการ comma-separated หรือ list ได้ไม่เกิน 20 contracts.
+
+            ### โค้ดช่องถัดไปทำอะไร
+
+            - สรุป parameter ที่จำเป็นและ rate limit จาก official option reference
+            - ชี้ให้เห็นว่า bars จำกัดไว้ที่ 1 request ต่อวินาทีต่อ App Key
+            - ช่วยเลือก `timespan` ที่ API รองรับก่อนเปิด live mode
+            - ไม่มี network call หรือการส่งคำสั่งซื้อขายใน cell นี้
+            """
+        ),
+        code_cell(
+            r'''
+            ENDPOINTS = [
+                {
+                    "name": "option_tick",
+                    "method": "GET",
+                    "path": "/openapi/market-data/option/tick",
+                    "parameters": "symbol, category=US_OPTION, count (max 1200)",
+                    "rate_limit": "60 requests/minute",
+                },
+                {
+                    "name": "option_snapshot",
+                    "method": "GET",
+                    "path": "/openapi/market-data/option/snapshot",
+                    "parameters": "symbols (max 20), category=US_OPTION",
+                    "rate_limit": "60 requests/minute",
+                },
+                {
+                    "name": "option_historical_bars",
+                    "method": "GET",
+                    "path": "/openapi/market-data/option/bars",
+                    "parameters": "symbols (max 20), category=US_OPTION, timespan, count",
+                    "rate_limit": "1 request/second/App Key",
+                },
+            ]
+            pd.DataFrame(ENDPOINTS)
+            '''
+        ),
+        markdown_cell(
+            """
+            ## 3. Offline samples
+
+            Sample เหล่านี้แสดง schema ที่สอดคล้องกับ documentation เท่านั้น ไม่ใช่ราคา
+            live และไม่ใช่คำแนะนำซื้อขาย. Contract example มีไว้เพื่อสอนรูปแบบ response;
+            อย่านำไปใช้เป็น symbol จริงโดยไม่ตรวจวันหมดอายุ.
+
+            ### โค้ดช่องถัดไปทำอะไร
+
+            - สร้าง response จำลองสำหรับ Tick, Snapshot และ Historical Bars
+            - ทำให้ notebook run top-to-bottom ได้โดยไม่มี App Key, App Secret หรือ entitlement
+            - เก็บ numeric field เป็น string ตามรูปแบบ response ของ API
+            - เตรียมข้อมูลสำหรับขั้นตอน parsing และ export ใน cell ถัดไป
+            """
+        ),
+        code_cell(
+            r'''
+            SAMPLE_RESPONSES = {
+                "option_tick": {
+                    "symbol": "AAPL260522C00300000",
+                    "instrument_id": "470059643",
+                    "result": [
+                        {
+                            "time": "1761182953043",
+                            "price": "48.07",
+                            "volume": "1",
+                            "side": "S",
+                        },
+                        {
+                            "time": "1761182893043",
+                            "price": "48.12",
+                            "volume": "2",
+                            "side": "B",
+                        },
+                    ],
+                },
+                "option_snapshot": [
+                    {
+                        "instrument_id": "470059643",
+                        "symbol": "AAPL260522C00300000",
+                        "price": "47.35",
+                        "open": "48.17",
+                        "high": "48.655",
+                        "low": "46.855",
+                        "pre_close": "47.704",
+                        "volume": "48906",
+                        "change": "-0.354",
+                        "change_ratio": "-0.0074",
+                        "last_trade_time": 1761131406558,
+                        "strike_price": "135.0",
+                        "gamma": "1.0E-4",
+                        "delta": "-0.0023",
+                        "rho": "-0.001",
+                        "theta": "-0.0037",
+                        "vega": "0.0077",
+                        "imp_vol": "0.609",
+                        "open_interest": "14331",
+                        "quote_time": 1761131406558,
+                        "bid": "47.30",
+                        "ask": "47.40",
+                        "bid_size": "12",
+                        "ask_size": "9",
+                    }
+                ],
+                "option_historical_bars": {
+                    "result": [
+                        {
+                            "symbol": "AAPL260522C00300000",
+                            "instrument_id": "470059643",
+                            "result": [
+                                {
+                                    "time": "2021-12-28T09:00:09.945+0000",
+                                    "open": "1.3362",
+                                    "close": "1.3362",
+                                    "high": "1.3362",
+                                    "low": "1.3362",
+                                    "volume": "10",
+                                },
+                                {
+                                    "time": "2021-12-29T09:00:09.945+0000",
+                                    "open": "1.3000",
+                                    "close": "1.4200",
+                                    "high": "1.4600",
+                                    "low": "1.2800",
+                                    "volume": "18",
+                                },
+                            ],
+                        }
+                    ]
+                },
+            }
+            SAMPLE_RESPONSES
+            '''
+        ),
+        markdown_cell(
+            """
+            ## 4. Official SDK helper
+
+            SDK เป็นผู้จัดการ signature และ token storage ให้แทนการส่ง signed HTTP
+            request ด้วยตัวเอง. เอกสาร option endpoints และ Thai signature guide มีข้อความ
+            เรื่อง HMAC-SHA1/HMAC-SHA256 ที่ไม่สอดคล้องกัน ดังนั้น tutorial นี้จึงให้ SDK
+            เลือกและสร้าง signature ภายในโดยไม่ส่ง App Secret เอง.
+
+            ### โค้ดช่องถัดไปทำอะไร
+
+            - สร้าง `ApiClient` และ `DataClient` เฉพาะเมื่อเปิด live mode
+            - ใช้ `Category.US_OPTION` และ `Timespan` ของ SDK แทน string shortcut ที่พิมพ์เอง
+            - เรียก SDK methods สำหรับ tick, snapshot และ historical bars เท่านั้น
+            - แปลง non-200 response เป็น error สั้น ๆ โดยไม่แสดง credential
+            """
+        ),
+        code_cell(
+            r'''
+            def response_json_or_raise(response: object) -> object:
+                status_code = getattr(response, "status_code", None)
+                if status_code is not None and int(status_code) >= 400:
+                    raise RuntimeError(f"Webull API returned HTTP {status_code}")
+                return response.json()
+
+
+            def build_option_data_client() -> object:
+                from webull.core.client import ApiClient
+                from webull.data.data_client import DataClient
+
+                TOKEN_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+                TOKEN_DIR.chmod(0o700)
+                token_file = TOKEN_DIR / "token.txt"
+                token_file.touch(exist_ok=True)
+                token_file.chmod(0o600)
+
+                api_client = ApiClient(APP_KEY, APP_SECRET, REGION)
+                if API_ENDPOINT:
+                    api_client.add_endpoint(REGION, API_ENDPOINT)
+                api_client.set_token_dir(str(TOKEN_DIR))
+                return DataClient(api_client)
+
+
+            def fetch_option_market_data(data_client: object) -> dict[str, object]:
+                from webull.data.common.category import Category
+                from webull.data.common.timespan import Timespan
+
+                try:
+                    timespan = Timespan[TIMESPAN].name
+                except KeyError as error:
+                    supported = ", ".join(
+                        ["M1", "M5", "M15", "M30", "M60", "M120", "M240", "D", "W", "M", "Y"]
+                    )
+                    raise ValueError(f"WEBULL_OPTION_TIMESPAN must be one of: {supported}") from error
+
+                option_market_data = data_client.option_market_data
+                return {
+                    "option_tick": response_json_or_raise(
+                        option_market_data.get_option_tick(
+                            OPTION_SYMBOL,
+                            Category.US_OPTION.name,
+                            count=TICK_COUNT,
+                        )
+                    ),
+                    "option_snapshot": response_json_or_raise(
+                        option_market_data.get_option_snapshot(
+                            OPTION_SYMBOLS,
+                            Category.US_OPTION.name,
+                        )
+                    ),
+                    "option_historical_bars": response_json_or_raise(
+                        option_market_data.get_option_history_bars(
+                            OPTION_SYMBOLS,
+                            Category.US_OPTION.name,
+                            timespan,
+                            count=BAR_COUNT,
+                            real_time_required=REAL_TIME_REQUIRED,
+                        )
+                    ),
+                }
+            '''
+        ),
+        markdown_cell(
+            """
+            ## 5. Fetch, redact, and save
+
+            Offline mode ใช้ sample ด้านบน. Live mode จะเรียก SDK เพียงหนึ่งครั้งต่อ
+            endpoint; อย่า rerun bars cell ถี่กว่า 1 ครั้งต่อวินาทีต่อ App Key.
+
+            ### โค้ดช่องถัดไปทำอะไร
+
+            - เลือก sample หรือ official SDK ตาม `WEBULL_TUTORIAL_LIVE`
+            - redact token/account identifiers หาก response มีข้อมูลดังกล่าว
+            - บันทึก response แต่ละแบบเป็น JSON ใน `OUTPUT_DIR`
+            - แสดงเฉพาะชื่อ endpoint และ path ของ output เพื่อไม่ให้ credential หลุดใน notebook
+            """
+        ),
+        code_cell(
+            r'''
+            raw_results = (
+                fetch_option_market_data(build_option_data_client())
+                if LIVE_MODE
+                else SAMPLE_RESPONSES
+            )
+            results = {
+                name: redact_nested(payload)
+                for name, payload in raw_results.items()
+            }
+            saved_paths = {
+                name: str(save_json(name, payload))
+                for name, payload in results.items()
+            }
+            print({"endpoints": list(results), "saved_paths": saved_paths})
+            '''
+        ),
+        markdown_cell(
+            """
+            ## 6. Inspect and export
+
+            เปลี่ยน response เป็นตารางเล็ก ๆ เพื่อแยก tick, quote/Greeks และ bars.
+            `change_ratio` และ `imp_vol` เป็น decimal จึงต้องคูณ 100 ก่อนแสดงเป็นเปอร์เซ็นต์.
+
+            ### โค้ดช่องถัดไปทำอะไร
+
+            - แปลง timestamp ของ tick/snapshot เป็น UTC และ numeric fields เป็นตัวเลข
+            - แตก nested historical-bars response เป็นตาราง OHLCV
+            - export ตารางที่อ่านง่ายเป็น CSV ภายใน output directory ที่ gitignore แล้ว
+            - สรุป strike, bid/ask, implied volatility และ open interest โดยไม่ตีความเป็นคำแนะนำ
+            """
+        ),
+        code_cell(
+            r'''
+            tick_payload = results["option_tick"]
+            tick_rows = tick_payload.get("result", []) if isinstance(tick_payload, dict) else []
+            ticks = pd.DataFrame(tick_rows)
+            if not ticks.empty:
+                ticks["time"] = pd.to_datetime(
+                    pd.to_numeric(ticks["time"], errors="coerce"),
+                    unit="ms",
+                    utc=True,
+                    errors="coerce",
+                )
+                for column in ["price", "volume"]:
+                    ticks[column] = pd.to_numeric(ticks[column], errors="coerce")
+                ticks.to_csv(OUTPUT_DIR / "option-tick.csv", index=False)
+
+            snapshots = pd.DataFrame(results["option_snapshot"])
+            snapshot_numeric_columns = [
+                "price",
+                "bid",
+                "ask",
+                "strike_price",
+                "change",
+                "change_ratio",
+                "imp_vol",
+                "open_interest",
+                "delta",
+                "gamma",
+                "theta",
+                "vega",
+            ]
+            for column in snapshot_numeric_columns:
+                if column in snapshots:
+                    snapshots[column] = pd.to_numeric(snapshots[column], errors="coerce")
+            for column in ["last_trade_time", "quote_time"]:
+                if column in snapshots:
+                    snapshots[column] = pd.to_datetime(
+                        pd.to_numeric(snapshots[column], errors="coerce"),
+                        unit="ms",
+                        utc=True,
+                        errors="coerce",
+                    )
+            if not snapshots.empty:
+                snapshots["change_pct"] = snapshots["change_ratio"] * 100
+                snapshots["imp_vol_pct"] = snapshots["imp_vol"] * 100
+                snapshots.to_csv(OUTPUT_DIR / "option-snapshot.csv", index=False)
+
+            bars_payload = results["option_historical_bars"]
+            bar_groups = bars_payload.get("result", []) if isinstance(bars_payload, dict) else []
+            bar_rows = [
+                {**bar, "symbol": group.get("symbol"), "instrument_id": group.get("instrument_id")}
+                for group in bar_groups
+                if isinstance(group, dict)
+                for bar in group.get("result", [])
+            ]
+            bars = pd.DataFrame(bar_rows)
+            if not bars.empty:
+                bars["time"] = pd.to_datetime(bars["time"], utc=True, errors="coerce")
+                for column in ["open", "high", "low", "close", "volume"]:
+                    bars[column] = pd.to_numeric(bars[column], errors="coerce")
+                bars = bars.sort_values("time").reset_index(drop=True)
+                bars.to_csv(OUTPUT_DIR / "option-bars.csv", index=False)
+
+            summary_columns = [
+                "symbol",
+                "strike_price",
+                "price",
+                "bid",
+                "ask",
+                "change_pct",
+                "imp_vol_pct",
+                "delta",
+                "gamma",
+                "theta",
+                "vega",
+                "open_interest",
+            ]
+            summary = snapshots[[column for column in summary_columns if column in snapshots]].copy()
+            print(
+                {
+                    "tick_rows": len(ticks),
+                    "snapshot_rows": len(snapshots),
+                    "bar_rows": len(bars),
+                    "csv_directory": str(OUTPUT_DIR),
+                }
+            )
+            display(summary)
+            display(ticks.head())
+            bars.head()
+            '''
+        ),
+        markdown_cell(
+            """
+            ## Exercise: calculate a bid-ask spread
+
+            ลองตั้ง `WEBULL_OPTION_SYMBOL` เป็น active contract ของคุณ แล้วเปิด live mode
+            จากนั้นตรวจ spread อย่างระมัดระวัง: quote ที่กว้างหรือไม่มี bid/ask อาจสะท้อน
+            liquidity, market hours หรือ entitlement—not a trade signal.
+
+            ### โค้ดช่องถัดไปทำอะไร
+
+            - ใช้ snapshot ที่ได้จาก step ก่อนหน้าเป็น answer scaffold
+            - คำนวณ absolute และ percentage bid-ask spread เมื่อทั้งสองราคาใช้ได้
+            - ไม่ส่ง order หรือเปลี่ยนค่า configuration ใด ๆ
+            - เปิดพื้นที่ให้เพิ่ม validation ของ symbol, quote time และ market session ต่อได้
+            """
+        ),
+        code_cell(
+            r'''
+            exercise_snapshot = snapshots.copy()
+            if {"bid", "ask"}.issubset(exercise_snapshot.columns):
+                exercise_snapshot["bid_ask_spread"] = (
+                    exercise_snapshot["ask"] - exercise_snapshot["bid"]
+                )
+                midpoint = (exercise_snapshot["ask"] + exercise_snapshot["bid"]) / 2
+                exercise_snapshot["bid_ask_spread_pct"] = (
+                    exercise_snapshot["bid_ask_spread"] / midpoint * 100
+                )
+
+            # TODO: before comparing contracts, add checks for expiry, quote_time and market session.
+            exercise_snapshot[[
+                column
+                for column in ["symbol", "bid", "ask", "bid_ask_spread", "bid_ask_spread_pct"]
+                if column in exercise_snapshot
+            ]]
+            '''
+        ),
+        markdown_cell(
+            """
+            ## Guardrails and common pitfalls
+
+            - Option Market Data ต้องมี OpenAPI market-data entitlement; HTTP 403 อาจหมายถึง
+              subscription/permission ไม่ใช่ App Key ผิดเสมอไป.
+            - tick และ snapshot จำกัด 60 requests/minute; historical bars จำกัด 1 request/second/App Key.
+            - `change_ratio` และ `imp_vol` เป็น decimal, timestamp เป็น UTC, และ numeric values
+              หลายตัวถูกส่งเป็น string—parse ก่อนคำนวณเสมอ.
+            - notebook นี้เป็นสื่อการเรียนรู้ด้าน data access; option price, Greeks และ IV
+              ไม่ใช่คำทำนายหรือคำแนะนำลงทุน.
+            - Extension ที่ปลอดภัย: เพิ่ม active-contract discovery แบบ read-only ก่อนเลือก
+              symbol แทนการใช้ sample contract ที่หมดอายุ.
+            """
+        ),
+    ]
+
+    for index, cell in enumerate(cells):
+        cell["id"] = f"{OPTION_MARKET_DATA_SLUG}-{index:02d}"
+
+    return {
+        "cells": cells,
+        "metadata": {
+            "kernelspec": {
+                "display_name": "Python 3",
+                "language": "python",
+                "name": "python3",
+            },
+            "language_info": {
+                "name": "python",
+                "pygments_lexer": "ipython3",
+            },
+        },
+        "nbformat": 4,
+        "nbformat_minor": 5,
+    }
+
+
 AUTH_SPEC = NotebookSpec(
     filename="00_auth_token.ipynb",
     title="Webull Thailand Endpoint Tutorial: Authentication Token",
@@ -942,6 +1603,7 @@ README_TEMPLATE = """# Webull Thailand Endpoint Tutorial Notebooks
 4. [Watchlist Read-only](03_watchlist_readonly.ipynb)
 5. [Account, Assets, and Order Query](04_account_assets_order_query.ipynb)
 6. [Order Preview Guardrails](05_order_preview_guardrails.ipynb)
+7. [Option Market Data](06_option_market_data.ipynb)
 
 ## Quick Beginner Path
 
@@ -961,10 +1623,17 @@ def write_notebook(path: Path, spec: NotebookSpec) -> None:
     path.write_text(json.dumps(notebook, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
+def write_option_market_data_notebook(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    notebook = build_option_market_data_notebook()
+    path.write_text(json.dumps(notebook, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
 def write_all(output_dir: Path) -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
     for spec in SPECS:
         write_notebook(output_dir / spec.filename, spec)
+    write_option_market_data_notebook(output_dir / OPTION_MARKET_DATA_FILENAME)
     (output_dir / "README.md").write_text(README_TEMPLATE, encoding="utf-8")
 
 
@@ -974,7 +1643,7 @@ def main() -> int:
     args = parser.parse_args()
     output_dir = Path(args.out_dir)
     write_all(output_dir)
-    print(f"Wrote {len(SPECS)} endpoint notebooks to {output_dir}")
+    print(f"Wrote {len(SPECS) + 1} endpoint notebooks to {output_dir}")
     return 0
 
 

@@ -32,6 +32,7 @@
 4. [Watchlist Read-only](03_watchlist_readonly.ipynb)
 5. [Account, Assets, and Order Query](04_account_assets_order_query.ipynb)
 6. [Order Preview Guardrails](05_order_preview_guardrails.ipynb)
+7. [Option Market Data](06_option_market_data.ipynb)
 
 ## Quick Beginner Path
 

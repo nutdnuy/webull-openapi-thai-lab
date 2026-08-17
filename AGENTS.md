@@ -39,7 +39,7 @@ When an AI assistant receives only the GitHub link, read these files in order:
 - `docs/` - Thai tutorial lessons.
 - `notebooks/webull_th_beginner.ipynb` - beginner AAPL close price notebook for `api.webull.co.th`.
 - `notebooks/README.md` - endpoint-split notebook learning order.
-- `notebooks/00_auth_token.ipynb` through `notebooks/05_order_preview_guardrails.ipynb` - endpoint-focused notebooks with offline samples and guarded live mode.
+- `notebooks/00_auth_token.ipynb` through `notebooks/06_option_market_data.ipynb` - endpoint-focused notebooks with offline samples and guarded live mode; the option notebook uses the official SDK for read-only option market data.
 - `scripts/build_webull_th_beginner_notebook.py` - source builder for regenerating the notebook.
 - `scripts/build_endpoint_notebooks.py` - source builder for regenerating endpoint-split notebooks.
 - `src/webull_lab/config.py` - `.env` loading, UAT/prod endpoint selection, secret redaction.

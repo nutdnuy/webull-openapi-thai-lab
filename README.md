@@ -69,6 +69,7 @@ Notebook นี้เริ่มจาก offline mode ก่อน จึง r
 - [Endpoint Tutorial Notebooks](notebooks/README.md)
 - [Auth Token](notebooks/00_auth_token.ipynb)
 - [Stock Market Data](notebooks/01_stock_market_data.ipynb)
+- [Option Market Data](notebooks/06_option_market_data.ipynb)
 - [Screener and Fundamentals](notebooks/02_screener_fundamentals.ipynb)
 - [Watchlist Read-only](notebooks/03_watchlist_readonly.ipynb)
 - [Account, Assets, and Order Query](notebooks/04_account_assets_order_query.ipynb)

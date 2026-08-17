@@ -35,7 +35,11 @@
    เปิด `notebooks/webull_th_beginner.ipynb` ถ้าต้องการเรียนแบบ cell-by-cell ตั้งแต่ endpoint, parameter, token, signature, raw JSON, save file และ plot ราคา `close` อย่างเดียวด้วยข้อมูล AAPL จาก `api.webull.co.th`
 
 5. เรียนแยกตาม endpoint
-   เปิด `notebooks/README.md` แล้วเรียนตามลำดับ `00_auth_token.ipynb`, `01_stock_market_data.ipynb`, `02_screener_fundamentals.ipynb`, `03_watchlist_readonly.ipynb`, `04_account_assets_order_query.ipynb`, และ `05_order_preview_guardrails.ipynb`. ทุกไฟล์เริ่มจาก offline sample และต้องเปิด `WEBULL_TUTORIAL_LIVE=1` เองเมื่อพร้อมยิง API จริง
+   เปิด `notebooks/README.md` แล้วเรียนตามลำดับ `00_auth_token.ipynb`, `01_stock_market_data.ipynb`, `02_screener_fundamentals.ipynb`, `03_watchlist_readonly.ipynb`, `04_account_assets_order_query.ipynb`, `05_order_preview_guardrails.ipynb`, และ `06_option_market_data.ipynb`. ทุกไฟล์เริ่มจาก offline sample และต้องเปิด `WEBULL_TUTORIAL_LIVE=1` เองเมื่อพร้อมยิง API จริง
+
+   Notebook Option Market Data ใช้ official SDK กับ API region `th` เพื่อดึง Option Tick,
+   Snapshot และ Historical Bars แบบ read-only. ใช้ UAT เป็นค่าเริ่มต้น, ไม่ฝัง secret
+   และต้องแทน symbol ตัวอย่างด้วย option contract ที่ active ก่อนเปิด live mode.
 
 6. เรียน quant research แบบ Quantopian-style ด้วย Webull bars
    เปิด `notebooks/quantopian_style/README.md` เพื่อเรียน research notebook จาก Webull historical bars: research environment, plotting/returns, autocorrelation, regression beta, pairs trading, factor ranking, portfolio VaR/CVaR, liquidity/slippage และ overfitting guardrails. ทุกไฟล์เริ่มจาก offline sample และเปิด live mode ได้ด้วย `WEBULL_QUANTOPIAN_LIVE=1` เมื่อ credential และ market data permission พร้อม
